@@ -5,12 +5,14 @@
 
 import importlib.util
 import os
+import shutil
 import stat
 import zipfile
 from pathlib import Path
 
 import pytest
 
+from content_accessibility_utility_on_aws.agent import pipeline
 from content_accessibility_utility_on_aws.agent.pipeline import _safe_extract_zip
 from content_accessibility_utility_on_aws.utils.zip_utils import (
     UnsafeZipError,
@@ -167,3 +169,122 @@ def test_webapp_extract_returns_html_files_and_rejects_bad_members(tmp_path):
     with pytest.raises(UnsafeZipError):
         extract_zip_file(bad, str(tmp_path / "b_out"))
     assert not (tmp_path.parent / "evil.html").exists()
+
+
+# --- hardening of the write itself --------------------------------------------
+
+
+def test_preexisting_hardlink_is_not_written_through(tmp_path):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("ORIGINAL")
+    dest = tmp_path / "out"
+    dest.mkdir()
+    os.link(outside, dest / "index.html")
+    z = _zip(tmp_path / "h.zip", [("index.html", b"NEW")])
+    _extract(z, dest)
+    assert outside.read_text() == "ORIGINAL"
+    assert (dest / "index.html").read_bytes() == b"NEW"
+
+
+def test_preexisting_symlink_file_pointing_outside_is_rejected(tmp_path):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("ORIGINAL")
+    dest = tmp_path / "out"
+    dest.mkdir()
+    os.symlink(outside, dest / "index.html")
+    z = _zip(tmp_path / "s.zip", [("index.html", b"NEW")])
+    with pytest.raises(UnsafeZipError):
+        _extract(z, dest)
+    assert outside.read_text() == "ORIGINAL"
+
+
+def test_no_temporary_files_are_left_behind(tmp_path):
+    dest = tmp_path / "out"
+    z = _zip(tmp_path / "a.zip", [("a.html", b"1"), ("d/b.html", b"2")])
+    _extract(z, dest)
+    assert not [n for n in _tree(dest) if ".zip-" in n]
+    bad = _zip(tmp_path / "b.zip", [("a.html", os.urandom(5000))])
+    with pytest.raises(UnsafeZipError):
+        _extract(bad, tmp_path / "out2", max_file_bytes=1000)
+    assert _tree(tmp_path / "out2") == []
+
+
+def test_file_and_directory_name_collision_is_an_unsafe_zip_error(tmp_path):
+    z = _zip(tmp_path / "c.zip", [("a", b"file"), ("a/b.html", b"x")])
+    with pytest.raises(UnsafeZipError) as err:
+        _extract(z, tmp_path / "out")
+    assert str(tmp_path) not in str(err.value)  # no local paths in the message
+
+
+def test_corrupt_member_is_an_unsafe_zip_error(tmp_path):
+    z = tmp_path / "bad.zip"
+    _zip(z, [("a.html", os.urandom(2000))])
+    raw = bytearray(z.read_bytes())
+    raw[60] ^= 0xFF  # flip a byte inside the stored data
+    z.write_bytes(bytes(raw))
+    with pytest.raises(UnsafeZipError):
+        _extract(str(z), tmp_path / "out")
+
+
+# --- callers --------------------------------------------------------------------
+
+
+class _FakeS3:
+    def __init__(self, source):
+        self.source = source
+
+    def download_file(self, bucket, key, dest):
+        shutil.copy(self.source, dest)
+
+
+def _materialize(monkeypatch, tmp_path, members):
+    src = _zip(tmp_path / "upload.zip", members)
+    monkeypatch.setattr(pipeline, "s3_client", _FakeS3(src))
+    work = tmp_path / "work"
+    work.mkdir()
+    return pipeline._materialize_html_input(
+        "bucket", "html/upload.zip", str(work)
+    ), work
+
+
+def test_pipeline_entry_point_extracts_a_normal_bundle(monkeypatch, tmp_path):
+    (target, multi, name), work = _materialize(
+        monkeypatch, tmp_path, [("index.html", b"<html></html>"), ("img/a.png", b"p")]
+    )
+    assert target.endswith("index.html") and multi is False and name == "upload"
+    assert (work / "img" / "a.png").exists()
+
+
+def test_pipeline_entry_point_rejects_symlink_member(monkeypatch, tmp_path):
+    with pytest.raises(ValueError, match="symlink"):
+        _materialize(
+            monkeypatch,
+            tmp_path,
+            [("index.html", b"x"), _symlink_member("link", "/etc")],
+        )
+    assert not (tmp_path / "work" / "link").exists()
+
+
+def test_pipeline_entry_point_rejects_zip_bomb(monkeypatch, tmp_path):
+    with pytest.raises(ValueError, match="ratio"):
+        _materialize(monkeypatch, tmp_path, [("z.html", b"\0" * (20 * 1024 * 1024))])
+    assert not list((tmp_path / "work").glob("*.html"))
+
+
+def test_pipeline_entry_point_rejects_zip_slip(monkeypatch, tmp_path):
+    with pytest.raises(ValueError):
+        _materialize(monkeypatch, tmp_path, [("../evil.html", b"x")])
+    assert not (tmp_path / "evil.html").exists()
+
+
+def test_webapp_path_rejects_symlink_and_bomb(tmp_path):
+    extract_zip_file = _webapp_extract()
+    link = _zip(
+        tmp_path / "l.zip", [("index.html", b"x"), _symlink_member("l", "/etc")]
+    )
+    with pytest.raises(UnsafeZipError, match="symlink"):
+        extract_zip_file(link, str(tmp_path / "l_out"))
+    bomb = _zip(tmp_path / "b.zip", [("z.html", b"\0" * (20 * 1024 * 1024))])
+    with pytest.raises(UnsafeZipError, match="ratio"):
+        extract_zip_file(bomb, str(tmp_path / "b_out"))
+    assert _tree(tmp_path / "b_out") == []

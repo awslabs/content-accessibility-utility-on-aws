@@ -13,7 +13,9 @@ destination nor exhaust memory or disk.
 import os
 import re
 import stat
+import tempfile
 import zipfile
+import zlib
 from typing import List
 
 # Defaults sized for a document bundle (HTML, CSS, images). Override per call.
@@ -74,7 +76,8 @@ def safe_extract_zip(
     Raises:
         UnsafeZipError: A member path is absolute, has a drive letter or ``..``,
             resolves outside ``dest_dir``, is a symlink or other special file,
-            or a limit is exceeded. Files already written are left in place;
+            a limit is exceeded, or an entry cannot be extracted (name collision,
+            corrupt or encrypted data). Files already written are left in place;
             callers extract into a scratch directory and discard it on error.
     """
     infos = zf.infolist()
@@ -120,37 +123,64 @@ def safe_extract_zip(
 
     written: List[str] = []
     total = 0
-    for info, target in plan:
-        if info.is_dir():
-            os.makedirs(target, exist_ok=True)
-            continue
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        # Re-check after creating parents: an earlier member cannot have planted
-        # a link (links are rejected), but a pre-existing one in dest_dir could.
-        real_parent = os.path.realpath(os.path.dirname(target))
-        if real_parent != root and not real_parent.startswith(root + os.sep):
-            raise UnsafeZipError(
-                f"Unsafe path in zip (path traversal): {info.filename}"
+    try:
+        for info, target in plan:
+            if info.is_dir():
+                os.makedirs(target, exist_ok=True)
+                continue
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            # Re-check after creating parents: links inside the archive are
+            # rejected, but a link already present in dest_dir could redirect us.
+            real_parent = os.path.realpath(os.path.dirname(target))
+            if real_parent != root and not real_parent.startswith(root + os.sep):
+                raise UnsafeZipError(
+                    f"Unsafe path in zip (path traversal): {info.filename}"
+                )
+            total = _write_member(
+                zf, info, target, total, max_file_bytes, max_total_bytes
             )
-        if os.path.islink(target):
-            raise UnsafeZipError(f"Unsafe path in zip (existing link): {info.filename}")
-        size = 0
-        try:
-            with zf.open(info) as src, open(target, "wb") as out:
-                while True:
-                    chunk = src.read(_CHUNK)
-                    if not chunk:
-                        break
-                    size += len(chunk)
-                    total += len(chunk)
-                    if size > max_file_bytes or total > max_total_bytes:
-                        raise UnsafeZipError(
-                            f"Zip is too large when uncompressed: {info.filename}"
-                        )
-                    out.write(chunk)
-        except UnsafeZipError:
-            if os.path.exists(target):
-                os.remove(target)
-            raise
-        written.append(target)
+            written.append(target)
+    except (
+        OSError,
+        zipfile.BadZipFile,
+        zlib.error,
+        RuntimeError,
+        NotImplementedError,
+    ) as exc:
+        # Name collisions (file vs directory), corrupt data, encrypted or
+        # unsupported entries. The OS error text is not passed on.
+        raise UnsafeZipError(
+            f"Could not extract zip entry ({type(exc).__name__})"
+        ) from exc
     return written
+
+
+def _write_member(zf, info, target, total, max_file_bytes, max_total_bytes):
+    """
+    Stream one member to a new temporary file next to ``target``, then move it into
+    place with ``os.replace``. The temporary file is created exclusively, and the
+    replace swaps the directory entry, so a symlink or hardlink already at ``target``
+    is never written through. Returns the updated running total.
+    """
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".zip-")
+    size = 0
+    try:
+        with os.fdopen(fd, "wb") as out, zf.open(info) as src:
+            while True:
+                chunk = src.read(_CHUNK)
+                if not chunk:
+                    break
+                size += len(chunk)
+                total += len(chunk)
+                if size > max_file_bytes or total > max_total_bytes:
+                    raise UnsafeZipError(
+                        f"Zip is too large when uncompressed: {info.filename}"
+                    )
+                out.write(chunk)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, target)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+    return total
