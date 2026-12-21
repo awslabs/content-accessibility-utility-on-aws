@@ -85,6 +85,7 @@ class HTMLUpdater:
             if safe_value is None:
                 logger.warning(f"Refusing unsafe attribute update: {attribute}")
                 return False
+            attribute = attribute.lower()  # HTML attribute names are case-insensitive
             value = safe_value
             old_value = element.get(attribute, "")
             element[attribute] = value

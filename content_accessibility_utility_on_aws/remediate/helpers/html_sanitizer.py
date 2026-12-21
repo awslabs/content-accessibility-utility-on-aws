@@ -98,7 +98,7 @@ _SAFE_INPUT_TYPES = {
     "text", "email", "tel", "url", "number", "search", "date", "time",
     "datetime-local", "month", "week", "checkbox", "radio", "range", "color",
 }  # fmt: skip
-_URL_ATTRIBUTES = {"href", "src", "cite", "action", "formaction", "xlink:href"}
+_URL_ATTRIBUTES = {"href", "src", "cite", "action", "formaction", "xlink:href", "data"}
 _URL_SAFE_SCHEMES = {"http", "https", "mailto", "tel"}
 _SCHEME = re.compile(r"^([a-z][a-z0-9+.\-]*):")
 _STRIP_IN_URL = re.compile(r"[\x00-\x20\x7f\u00a0]+")
@@ -123,11 +123,24 @@ def _attribute_filter(tag: str, attribute: str, value: str):
     return value
 
 
+_PREFIXED_ATTRIBUTE = re.compile(r"(?:aria|data)-[a-z0-9_.\-]+")
+# Elements whose URL attributes are never set, whatever the value.
+_NO_URL_ATTRIBUTE_TAGS = {
+    "script", "iframe", "embed", "object", "link", "base", "form", "meta",
+}  # fmt: skip
+
+
 def is_allowed_attribute(name: str) -> bool:
-    """True if ``name`` may be set on an element: allowlisted, ``aria-*`` or ``data-*``."""
-    name = name.strip().lower()
-    return name in _ALL_ATTRIBUTE_NAMES or name.startswith(
-        tuple(GENERIC_ATTRIBUTE_PREFIXES)
+    """
+    True if ``name`` may be set on an element: an allowlisted name, or ``aria-*`` /
+    ``data-*`` made only of ``[a-z0-9_.-]``. The whole name is matched (no
+    stripping), so a name carrying spaces, quotes, ``>`` or ``=`` is refused.
+    """
+    if not isinstance(name, str):
+        return False
+    name = name.lower()
+    return (
+        name in _ALL_ATTRIBUTE_NAMES or _PREFIXED_ATTRIBUTE.fullmatch(name) is not None
     )
 
 
@@ -137,13 +150,17 @@ def safe_attribute_value(tag: str, name: str, value: str):
 
     URL-valued attributes must be relative, a ``#fragment``, http(s), mailto or
     tel; ``data:`` is accepted only as a base64 raster image in ``<img src>``.
+    URL attributes are never set on script, iframe, embed, object, link, base,
+    form or meta elements.
     """
     value = "" if value is None else str(value)
     tag = tag.lower()
     if not is_allowed_attribute(name):
         return None
-    name = name.strip().lower()
+    name = name.lower()
     if name in _URL_ATTRIBUTES:
+        if tag in _NO_URL_ATTRIBUTE_TAGS:
+            return None
         scheme = _SCHEME.match(_STRIP_IN_URL.sub("", value).lower())
         if scheme and scheme.group(1) not in _URL_SAFE_SCHEMES | {"data"}:
             return None

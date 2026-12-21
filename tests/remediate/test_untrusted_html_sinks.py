@@ -229,3 +229,77 @@ def test_form_action_and_password_inputs_are_dropped():
     inputs = out.find_all("input")
     assert all(i.get("type") not in ("password", "file", "hidden") for i in inputs)
     assert any(i.get("type") == "text" and i["aria-label"] == "Name" for i in inputs)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "data-x onmouseover=alert(1) a",
+        "data-x><img src=x onerror=alert(1)><p data-y",
+        'data-x"onmouseover="alert(1)',
+        "aria-label onclick=alert(1)",
+        "data-x\nonmouseover",
+        "data-x\t",
+        " data-x",
+        "data-",
+        "aria-",
+        "DATA-X ONMOUSEOVER=alert(1) A",
+        "onclick",
+        "ONCLICK",
+    ],
+)
+def test_update_element_attribute_refuses_malformed_names(tmp_path, name):
+    path = tmp_path / "a.html"
+    path.write_text('<html><body><p id="x">t</p></body></html>', encoding="utf-8")
+    updater = HTMLUpdater(str(path))
+    assert updater.update_element_attribute("#x", name, "v") is False
+    saved = path.read_text(encoding="utf-8").lower()
+    assert (
+        "alert" not in saved and "onmouseover" not in saved and "onerror" not in saved
+    )
+    assert "<img" not in saved
+
+
+@pytest.mark.parametrize(
+    "name", ["data-x", "DATA-Foo_1.bar", "aria-describedby", "ARIA-Label"]
+)
+def test_update_element_attribute_accepts_well_formed_prefixed_names(tmp_path, name):
+    path = tmp_path / "a.html"
+    path.write_text('<html><body><p id="x">t</p></body></html>', encoding="utf-8")
+    updater = HTMLUpdater(str(path))
+    assert updater.update_element_attribute("#x", name, "v") is True
+    assert (
+        BeautifulSoup(path.read_text(encoding="utf-8"), "html.parser").find(id="x")[
+            name.lower()
+        ]
+        == "v"
+    )
+
+
+@pytest.mark.parametrize(
+    "tag", ["script", "iframe", "embed", "object", "link", "base", "form", "meta"]
+)
+@pytest.mark.parametrize("attr", ["src", "href", "action", "data", "xlink:href"])
+def test_url_attributes_are_never_set_on_active_elements(tag, attr):
+    assert safe_attribute_value(tag, attr, "https://example.com/a") is None
+    assert safe_attribute_value(tag.upper(), attr, "/relative") is None
+
+
+def test_update_element_attribute_refuses_src_on_script_and_iframe(tmp_path):
+    path = tmp_path / "a.html"
+    path.write_text(
+        '<html><body><script id="s"></script><iframe id="f"></iframe><a id="a">t</a></body></html>',
+        encoding="utf-8",
+    )
+    updater = HTMLUpdater(str(path))
+    assert (
+        updater.update_element_attribute("#s", "src", "https://evil.example/x.js")
+        is False
+    )
+    assert (
+        updater.update_element_attribute("#f", "src", "https://evil.example/") is False
+    )
+    assert "evil.example" not in path.read_text(encoding="utf-8")
+    assert (
+        updater.update_element_attribute("#a", "href", "https://example.com/") is True
+    )
