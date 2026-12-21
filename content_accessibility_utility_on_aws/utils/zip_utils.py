@@ -177,7 +177,6 @@ def _write_member(zf, info, target, total, max_file_bytes, max_total_bytes):
                         f"Zip is too large when uncompressed: {info.filename}"
                     )
                 out.write(chunk)
-        os.chmod(tmp, 0o644)
         os.replace(tmp, target)
     except BaseException:
         if os.path.exists(tmp):
