@@ -212,6 +212,20 @@ Focus on the most important issues:
 content-accessibility-utility-on-aws remediate --input document.html --output remediated.html --severity-threshold critical
 ```
 
+## Sanitizing model-generated HTML
+
+Source documents are untrusted, so HTML that a model returns is sanitized before
+it is inserted into a document (`remediate/helpers/html_sanitizer.py`, built on
+[nh3](https://pypi.org/project/nh3/)). The allowlist keeps the elements and
+attributes remediation adds (`alt`, `aria-*`, `role`, `lang`, `scope`, `headers`,
+`data-*`, form labels and fieldsets, and so on). It removes `script` and `style`
+elements with their contents, `iframe`, `object`, `embed`, `svg` and `math`,
+`on*` event-handler attributes, and the `style` and `srcdoc` attributes. URLs
+must be `http`, `https`, `mailto`, `tel`, relative, or a fragment. A `data:` URL
+is kept only for a base64 PNG, JPEG, GIF, WebP or BMP image in `<img src>`.
+If nothing is left after sanitizing, the element is left unchanged and the fix
+is reported as failed.
+
 ## Limitations
 
 1. Some complex issues may not be successfully remediated
