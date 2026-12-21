@@ -13,7 +13,7 @@ The allowlist keeps the elements and attributes the remediation strategies add
 (``alt``, ``aria-*``, ``role``, ``lang``, ``scope``, ``headers``, ...) and drops
 everything else: ``script``/``style`` elements (with their contents), ``iframe``,
 ``object``, ``embed``, ``svg``, ``math``, ``on*`` handlers, ``style`` and
-``srcdoc`` attributes, and any URL that is not http(s), mailto, tel, a relative
+``srcdoc`` attributes, form ``action``, and any URL that is not http(s), mailto, tel, a relative
 path, a fragment, or a base64 raster ``data:image`` source on ``<img src>``.
 """
 
@@ -61,7 +61,7 @@ TAG_ATTRIBUTES = {
     "ins": {"cite", "datetime"},
     "details": {"open"},
     "label": {"for"},
-    "form": {"action", "method", "autocomplete"},
+    "form": {"autocomplete"},
     "button": {"type", "name", "value", "disabled"},
     "input": {
         "type", "name", "value", "placeholder", "required", "disabled",
@@ -93,30 +93,79 @@ _SAFE_IMG_DATA_URL = re.compile(
 _DATA_SCHEME = re.compile(r"^[\s\x00-\x20]*data:", re.IGNORECASE)
 
 
+# Input types kept; anything else (password, file, image, hidden, ...) is dropped.
+_SAFE_INPUT_TYPES = {
+    "text", "email", "tel", "url", "number", "search", "date", "time",
+    "datetime-local", "month", "week", "checkbox", "radio", "range", "color",
+}  # fmt: skip
+_URL_ATTRIBUTES = {"href", "src", "cite", "action", "formaction", "xlink:href"}
+_URL_SAFE_SCHEMES = {"http", "https", "mailto", "tel"}
+_SCHEME = re.compile(r"^([a-z][a-z0-9+.\-]*):")
+_STRIP_IN_URL = re.compile(r"[\x00-\x20\x7f\u00a0]+")
+
+# Every attribute name the allowlist can produce, for ``is_allowed_attribute``.
+_ALL_ATTRIBUTE_NAMES = set(GENERIC_ATTRIBUTES).union(*TAG_ATTRIBUTES.values())
+
+
 def _attribute_filter(tag: str, attribute: str, value: str):
-    """Drop ``data:`` URLs everywhere except base64 raster images in ``<img src>``."""
+    """Drop ``data:`` URLs except base64 raster images in ``<img src>``, and
+    ``<input>`` types that are not plain data-entry controls."""
     if _DATA_SCHEME.match(value) and not (
         tag == "img" and attribute == "src" and _SAFE_IMG_DATA_URL.match(value)
+    ):
+        return None
+    if (
+        tag == "input"
+        and attribute == "type"
+        and value.strip().lower() not in _SAFE_INPUT_TYPES
     ):
         return None
     return value
 
 
-def sanitize_model_html(html: str) -> str:
-    """
-    Return ``html`` reduced to the allowlist above.
+def is_allowed_attribute(name: str) -> bool:
+    """True if ``name`` may be set on an element: allowlisted, ``aria-*`` or ``data-*``."""
+    name = name.strip().lower()
+    return name in _ALL_ATTRIBUTE_NAMES or name.startswith(
+        tuple(GENERIC_ATTRIBUTE_PREFIXES)
+    )
 
-    Args:
-        html: Markup produced by a model (a fragment, not a whole document).
 
-    Returns:
-        The sanitized fragment. Disallowed elements are removed (``script`` and
-        ``style`` together with their contents; other elements keep their text);
-        disallowed attributes and URLs are removed. An empty or non-string
-        input returns an empty string.
+def safe_attribute_value(tag: str, name: str, value: str):
     """
-    if not isinstance(html, str) or not html.strip():
-        return ""
+    Return ``value`` if it may be set as attribute ``name`` on ``<tag>``, else None.
+
+    URL-valued attributes must be relative, a ``#fragment``, http(s), mailto or
+    tel; ``data:`` is accepted only as a base64 raster image in ``<img src>``.
+    """
+    value = "" if value is None else str(value)
+    tag = tag.lower()
+    if not is_allowed_attribute(name):
+        return None
+    name = name.strip().lower()
+    if name in _URL_ATTRIBUTES:
+        scheme = _SCHEME.match(_STRIP_IN_URL.sub("", value).lower())
+        if scheme and scheme.group(1) not in _URL_SAFE_SCHEMES | {"data"}:
+            return None
+    return _attribute_filter(tag, name, value)
+
+
+# Fragments that start with a table part are parsed in a table context, otherwise
+# the HTML parser drops the cell/row elements and keeps only their text.
+_TABLE_WRAPPERS = {
+    "td": ("<table><tbody><tr>", "</tr></tbody></table>"),
+    "th": ("<table><tbody><tr>", "</tr></tbody></table>"),
+    "tr": ("<table><tbody>", "</tbody></table>"),
+    "col": ("<table><colgroup>", "</colgroup></table>"),
+    **{
+        t: ("<table>", "</table>")
+        for t in ("thead", "tbody", "tfoot", "caption", "colgroup")
+    },
+}
+_LEADING_TAG = re.compile(r"^\s*<\s*([a-zA-Z0-9]+)")
+
+
+def _clean(html: str) -> str:
     return nh3.clean(
         html,
         tags=ALLOWED_TAGS,
@@ -128,3 +177,32 @@ def sanitize_model_html(html: str) -> str:
         generic_attribute_prefixes=GENERIC_ATTRIBUTE_PREFIXES,
         url_schemes=URL_SCHEMES,
     )
+
+
+def sanitize_model_html(html: str) -> str:
+    """
+    Return ``html`` reduced to the allowlist above.
+
+    Args:
+        html: Markup produced by a model or taken from an untrusted document
+            (a fragment, not a whole document). A fragment that starts with a
+            table part (``th``, ``td``, ``tr``, ``thead``, ``tbody``, ``tfoot``,
+            ``caption``, ``col``, ``colgroup``) keeps it.
+
+    Returns:
+        The sanitized fragment. Disallowed elements are removed (``script`` and
+        ``style`` together with their contents; other elements keep their text);
+        disallowed attributes and URLs are removed. An empty or non-string
+        input returns an empty string.
+    """
+    if not isinstance(html, str) or not html.strip():
+        return ""
+    lead = _LEADING_TAG.match(html)
+    wrap = _TABLE_WRAPPERS.get(lead.group(1).lower()) if lead else None
+    if not wrap:
+        return _clean(html)
+    cleaned = _clean(wrap[0] + html + wrap[1])
+    if cleaned.startswith(wrap[0]) and cleaned.endswith(wrap[1]):
+        return cleaned[len(wrap[0]) : len(cleaned) - len(wrap[1])]
+    # The fragment closed the wrapper itself (for example ``</table><p>...``).
+    return ""

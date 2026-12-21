@@ -13,6 +13,7 @@ from typing import Optional
 from bs4 import BeautifulSoup
 
 from content_accessibility_utility_on_aws.remediate.helpers.html_sanitizer import (
+    safe_attribute_value,
     sanitize_model_html,
 )
 
@@ -79,7 +80,12 @@ class HTMLUpdater:
 
             logger.debug(f"Found element with {selector}")
 
-            # Update the attribute
+            # Update the attribute (name and value are checked against the allowlist)
+            safe_value = safe_attribute_value(element.name, attribute, value)
+            if safe_value is None:
+                logger.warning(f"Refusing unsafe attribute update: {attribute}")
+                return False
+            value = safe_value
             old_value = element.get(attribute, "")
             element[attribute] = value
             logger.debug(f"Setting attribute: {attribute}='{value}'")
