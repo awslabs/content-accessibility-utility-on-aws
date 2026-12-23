@@ -12,6 +12,11 @@ import logging
 from typing import Optional
 from bs4 import BeautifulSoup
 
+from content_accessibility_utility_on_aws.remediate.helpers.html_sanitizer import (
+    safe_attribute_value,
+    sanitize_model_html,
+)
+
 # Set up module-level logger
 logger = logging.getLogger(__name__)
 
@@ -75,7 +80,13 @@ class HTMLUpdater:
 
             logger.debug(f"Found element with {selector}")
 
-            # Update the attribute
+            # Update the attribute (name and value are checked against the allowlist)
+            safe_value = safe_attribute_value(element.name, attribute, value)
+            if safe_value is None:
+                logger.warning(f"Refusing unsafe attribute update: {attribute}")
+                return False
+            attribute = attribute.lower()  # HTML attribute names are case-insensitive
+            value = safe_value
             old_value = element.get(attribute, "")
             element[attribute] = value
             logger.debug(f"Setting attribute: {attribute}='{value}'")
@@ -116,7 +127,12 @@ class HTMLUpdater:
 
             # Update the content
             old_content = str(element)[:50] + ("..." if len(str(element)) > 50 else "")
-            new_soup = BeautifulSoup(content, "html.parser")
+            # ``content`` is model output: sanitize before it enters the document.
+            clean = sanitize_model_html(content)
+            if content.strip() and not clean.strip():
+                logger.warning("Content was empty after sanitizing; element kept")
+                return False
+            new_soup = BeautifulSoup(clean, "html.parser")
             element.replace_with(new_soup)
 
             logger.debug(f"Updating content with {len(content)} characters")
@@ -155,7 +171,11 @@ class HTMLUpdater:
             logger.debug(f"Found element with {selector}")
 
             # Replace the element
-            new_soup = BeautifulSoup(new_element, "html.parser")
+            # ``new_element`` is model output: sanitize before it enters the document.
+            new_soup = BeautifulSoup(sanitize_model_html(new_element), "html.parser")
+            if not new_soup.contents:
+                logger.warning("Replacement HTML was empty after sanitizing")
+                return False
             new_tag = new_soup.contents[0]
             element.replace_with(new_tag)
 

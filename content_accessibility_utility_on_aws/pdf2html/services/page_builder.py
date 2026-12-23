@@ -14,6 +14,11 @@ import shutil
 from bs4 import BeautifulSoup
 from typing import Dict, List, Any
 import hashlib
+import html
+
+from content_accessibility_utility_on_aws.remediate.helpers.html_sanitizer import (
+    sanitize_model_html,
+)
 
 # Set up module-level logger
 logger = logging.getLogger(__name__)
@@ -254,6 +259,11 @@ def build_html_data(
             logger.warning(f"Page {i+1} has no HTML representation")
             continue
 
+        # The page HTML is generated from an untrusted PDF: sanitize it once here,
+        # before it is written to either the per-page or the combined output.
+        page_html = sanitize_model_html(page_html)
+        result_data["pages"][i]["representation"]["html"] = page_html
+
         # Check for duplicated elements in the page
         duplicates = identify_duplicate_html_elements(page_html)
         if duplicates:
@@ -301,7 +311,7 @@ def build_html_data(
             "<head>",
             '    <meta charset="UTF-8">',
             '    <meta name="viewport" content="width=device-width, initial-scale=1.0">',
-            f'    <title>{"Document" if "metadata" not in result_data else result_data["metadata"].get("asset_id", "Document")}</title>',
+            f'    <title>{html.escape(str(result_data.get("metadata", {}).get("asset_id", "Document")))}</title>',
             "    <style>",
             "        body { font-family: Arial, sans-serif; line-height: 1.6; }",
             "        .page-break { page-break-after: always; margin-bottom: 30px; border-bottom: 1px dashed #ccc; }",

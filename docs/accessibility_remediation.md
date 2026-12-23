@@ -212,6 +212,41 @@ Focus on the most important issues:
 content-accessibility-utility-on-aws remediate --input document.html --output remediated.html --severity-threshold critical
 ```
 
+## Sanitizing untrusted HTML
+
+Source documents are untrusted, so HTML that comes from them or from a model is
+sanitized with an allowlist (`remediate/helpers/html_sanitizer.py`, built on
+[nh3](https://pypi.org/project/nh3/)) at these points:
+
+- **PDF conversion** (`pdf2html/services/page_builder.py`): the page HTML
+  generated from a PDF is sanitized before the page files are written.
+- **`HTMLUpdater`** (`update_element_content`, `replace_element`,
+  `update_element_attribute`): content and attributes are checked before they
+  are applied. This is a defense-in-depth layer; no shipped code path calls it today.
+
+What is kept: the elements and attributes that documents and remediation use
+(headings, paragraphs, lists, tables with `caption`, `thead`, `tbody`, `th`,
+`td`, `scope`, `headers`, `colspan`, `rowspan`, `figure`/`figcaption`, `img`
+with `alt`, links, `lang`, `dir`, `id`, `class`, `role`, `aria-*`, `data-*`,
+and form labels, fieldsets, legends and plain data-entry inputs). A fragment
+that starts with a table part (`th`, `td`, `tr`, ...) keeps it.
+
+What is removed:
+
+- Elements: `script` and `style` (with their contents), `iframe`, `object`,
+  `embed`, `svg`, `math`, `base`, `meta`, `link`, `video`, `audio`, `source`,
+  `track`, `picture`, `canvas`, `noscript`, `template`, `ruby`, and comments.
+  Other unknown elements are unwrapped and keep their text.
+- Attributes: `on*` event handlers, `style`, `srcdoc`, `<a name>`, and form
+  `action`/`method`/`formaction`. `<input>` types other than plain data-entry
+  controls (for example `password`, `file`, `hidden`) lose their `type`.
+- URLs: only `http`, `https`, `mailto`, `tel`, relative paths and `#fragments`.
+  A `data:` URL is kept only for a base64 PNG, JPEG, GIF, WebP or BMP image in
+  `<img src>`. A link added by the sanitizer gets `rel="noopener noreferrer"`.
+
+If nothing is left after sanitizing, `HTMLUpdater` leaves the element unchanged
+and reports the fix as failed.
+
 ## Limitations
 
 1. Some complex issues may not be successfully remediated
