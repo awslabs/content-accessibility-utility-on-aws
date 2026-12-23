@@ -10,6 +10,8 @@ import zipfile
 import shutil
 from typing import List, Tuple
 
+from content_accessibility_utility_on_aws.utils.zip_utils import safe_extract_zip
+
 
 def save_uploaded_file(uploaded_file, destination_dir: str) -> str:
     """
@@ -60,14 +62,16 @@ def extract_zip_file(zip_path: str, extract_dir: str) -> List[str]:
 
     Returns:
         List of paths to HTML files found in the archive
+
+    Raises:
+        UnsafeZipError: If a member would escape ``extract_dir`` (absolute path,
+            ``..``, symlink) or the archive exceeds the size limits in
+            ``content_accessibility_utility_on_aws.utils.zip_utils``.
     """
     os.makedirs(extract_dir, exist_ok=True)
 
     with zipfile.ZipFile(zip_path, "r") as zip_ref:
-        for file_info in zip_ref.infolist():
-            file_path = os.path.join(extract_dir, file_info.filename)
-            if os.path.abspath(file_path).startswith(os.path.abspath(extract_dir)):
-                zip_ref.extract(file_info, extract_dir)
+        safe_extract_zip(zip_ref, extract_dir)
 
     # Find all HTML files in the extracted directory
     html_files = []

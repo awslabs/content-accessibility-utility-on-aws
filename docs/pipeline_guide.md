@@ -178,6 +178,14 @@ A single HTML file with **external** images degrades to placeholder alt text
 HTML with its images/CSS/JS to get full multimodal alt text.
 {: .note }
 
+A zip is extracted only inside the job's scratch directory. The job fails if an
+entry has an absolute path, a drive letter or `..`, is a symlink, or if the
+archive has more than 5,000 entries, a file over 100 MiB, more than 500 MiB in
+total, or a file that compresses by more than 200x (above 1 MiB). The same
+limits apply to zip uploads in the web app. Both use `safe_extract_zip` in
+`content_accessibility_utility_on_aws/utils/zip_utils.py`, whose limits can be
+set per call.
+
 ## Outputs
 
 Each run writes the following to `accessible/<name>/`:

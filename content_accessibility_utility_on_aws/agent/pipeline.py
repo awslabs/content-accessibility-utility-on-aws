@@ -58,6 +58,7 @@ from content_accessibility_utility_on_aws.batch.common import (
 )
 from content_accessibility_utility_on_aws.batch.pdf2html import upload_conversion_results
 from content_accessibility_utility_on_aws.utils.logging_helper import setup_logger
+from content_accessibility_utility_on_aws.utils.zip_utils import safe_extract_zip
 
 logger = setup_logger(__name__)
 
@@ -765,13 +766,8 @@ def _materialize_bundle(bucket: str, manifest_key: str, work_dir: str, name: str
 
 
 def _safe_extract_zip(zf: zipfile.ZipFile, dest_dir: str) -> None:
-    """Extract a zip, rejecting entries that escape ``dest_dir`` (zip-slip)."""
-    dest_root = os.path.realpath(dest_dir)
-    for member in zf.namelist():
-        target = os.path.realpath(os.path.join(dest_dir, member))
-        if target != dest_root and not target.startswith(dest_root + os.sep):
-            raise ValueError(f"Unsafe path in zip (path traversal): {member}")
-    zf.extractall(dest_dir)
+    """Extract a zip confined to ``dest_dir`` with size limits (see ``zip_utils``)."""
+    safe_extract_zip(zf, dest_dir)
 
 
 def _pick_html_target(work_dir: str, name: str) -> Tuple[str, bool, str]:
